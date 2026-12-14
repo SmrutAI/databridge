@@ -9,6 +9,15 @@ import (
 	smritea "github.com/SmrutAI/smritea-sdk/go"
 )
 
+// sourceLabel identifies this pipeline as the writer of every memory. It is the
+// metadata "source" value and the actor id the memory is attributed to, so there
+// is a single source of truth for the label.
+const sourceLabel = "codewatch"
+
+// speakerActorType is the actor type every memory is written with. The sink is a
+// system process, not a user or agent.
+const speakerActorType = "system"
+
 // SmriteaSink writes each Record to smritea as a memory via the smritea Go SDK.
 // Config is loaded from environment variables:
 //
@@ -51,16 +60,17 @@ func (s *SmriteaSink) Write(ctx context.Context, r *core.Record) error {
 	if r.Action == core.ActionDelete {
 		return nil
 	}
-	opts := smritea.NewAddOptions().WithMetadata(map[string]any{
+	msg := smritea.NewMessage(sourceLabel, speakerActorType, r.Content)
+	opts := smritea.NewAddConversationOptions().WithMetadata(map[string]any{
 		"workspace_id": r.SourceID,
 		"file_path":    r.Path,
 		"symbol":       r.Symbol,
 		"symbol_type":  r.SymbolType,
 		"language":     r.Language,
 		"content_hash": r.ContentHash,
-		"source":       "codewatch",
+		"source":       sourceLabel,
 	})
-	_, err := s.client.Add(ctx, r.Content, opts)
+	_, err := s.client.AddConversation(ctx, []*smritea.Message{msg}, opts)
 	if err != nil {
 		return fmt.Errorf("smritea sink: add memory %s#%s: %w", r.Path, r.Symbol, err)
 	}
