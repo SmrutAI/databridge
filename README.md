@@ -33,7 +33,7 @@ environment variables and at least one must be configured.
 
 ## Prerequisites
 
-- Go 1.25+
+- Go 1.26+
 - `CGO_ENABLED=1` — required for the in-process ONNX embedder
 - A PostgreSQL instance if you want async job tracking (server) — optional for the CLI
 - At least one sink configured: a Smritea API key and/or a Qdrant host
