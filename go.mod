@@ -94,5 +94,5 @@ require (
 // attempting VCS resolution for the placeholder v0.0.0 versions.
 replace (
 	github.com/SmrutAI/smritea-sdk/go => ./../../polyglot/smritea-sdk/go
-	github.com/tushar2708/conveyor => ./../conveyor
+	github.com/tushar2708/conveyor => ./../../../smritea-oss/modules/golang/conveyor
 )
