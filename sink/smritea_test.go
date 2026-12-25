@@ -22,43 +22,51 @@ const (
 	wantSpeakerActorType = "system"
 )
 
+// Response bodies the fake server answers with.
+const (
+	queuedHandleBody     = `{"job_id":"job_abc123","status":"queued"}`
+	processingHandleBody = `{"job_id":"job_def456","status":"processing"}`
+	legacyResultBody     = `{"document":{"document_id":"doc_1"}}`
+	handleWithoutIDBody  = `{"status":"queued"}`
+	rejectionBody        = `{"code":"BAD_REQUEST","message":"rejected"}`
+)
+
 // fakeDocumentsServer is a loopback HTTP server that records every request body
-// sent to the documents endpoint and answers with a fixed status.
+// sent to the memories endpoint and answers with a fixed status and body.
 type fakeDocumentsServer struct {
 	mu       sync.Mutex
 	status   int
+	body     string
 	paths    []string
 	requests []map[string]any
 }
 
-func newFakeDocumentsServer(t *testing.T, status int) *fakeDocumentsServer {
+func newFakeDocumentsServer(t *testing.T, status int, body string) *fakeDocumentsServer {
 	t.Helper()
 
-	fake := &fakeDocumentsServer{status: status}
+	fake := &fakeDocumentsServer{status: status, body: body}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "read body failed", http.StatusInternalServerError)
 			return
 		}
-		var body map[string]any
-		if err := json.Unmarshal(raw, &body); err != nil {
+		var reqBody map[string]any
+		if err := json.Unmarshal(raw, &reqBody); err != nil {
 			http.Error(w, "body is not json", http.StatusBadRequest)
 			return
 		}
 
 		fake.mu.Lock()
 		fake.paths = append(fake.paths, r.URL.Path)
-		fake.requests = append(fake.requests, body)
+		fake.requests = append(fake.requests, reqBody)
 		fake.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(fake.status)
-		if fake.status == http.StatusOK {
-			_, _ = w.Write([]byte(`{"document":{"document_id":"doc_1"}}`))
-			return
+		if _, writeErr := w.Write([]byte(fake.body)); writeErr != nil {
+			t.Errorf("fake server failed to write response: %v", writeErr)
 		}
-		_, _ = w.Write([]byte(`{"code":"BAD_REQUEST","message":"rejected"}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -74,6 +82,8 @@ func (f *fakeDocumentsServer) snapshot() ([]string, []map[string]any) {
 	return append([]string(nil), f.paths...), append([]map[string]any(nil), f.requests...)
 }
 
+// TestSmriteaSink_Write checks the request the sink sends and that it accepts only a
+// 202 job handle: success, rejection and malformed bodies are all asserted exactly.
 func TestSmriteaSink_Write(t *testing.T) {
 	upsertRecord := &core.Record{
 		ID:          "rec-1",
@@ -91,41 +101,72 @@ func TestSmriteaSink_Write(t *testing.T) {
 		name            string
 		record          *core.Record
 		serverStatus    int
+		serverBody      string
 		wantRequests    int
 		wantErr         bool
 		wantErrContains string
 	}{
 		{
-			name:         "upsert posts one document",
+			name:         "upsert posts one request and accepts a queued job handle",
 			record:       upsertRecord,
-			serverStatus: http.StatusOK,
+			serverStatus: http.StatusAccepted,
+			serverBody:   queuedHandleBody,
+			wantRequests: 1,
+		},
+		{
+			name:         "a processing job handle is accepted",
+			record:       upsertRecord,
+			serverStatus: http.StatusAccepted,
+			serverBody:   processingHandleBody,
 			wantRequests: 1,
 		},
 		{
 			name:         "empty action is treated as upsert",
 			record:       &core.Record{SourceID: "ws-1", Path: "a.go", Content: "x", Action: ""},
-			serverStatus: http.StatusOK,
+			serverStatus: http.StatusAccepted,
+			serverBody:   queuedHandleBody,
 			wantRequests: 1,
 		},
 		{
 			name:         "delete action sends nothing",
 			record:       &core.Record{SourceID: "ws-1", Path: "a.go", Action: core.ActionDelete},
-			serverStatus: http.StatusOK,
+			serverStatus: http.StatusAccepted,
+			serverBody:   queuedHandleBody,
 			wantRequests: 0,
 		},
 		{
 			name:            "server rejection is wrapped with path and symbol",
 			record:          upsertRecord,
 			serverStatus:    http.StatusBadRequest,
+			serverBody:      rejectionBody,
+			wantRequests:    1,
+			wantErr:         true,
+			wantErrContains: "pkg/auth/login.go#Login",
+		},
+		{
+			name:            "legacy synchronous result body is rejected as a malformed handle",
+			record:          upsertRecord,
+			serverStatus:    http.StatusOK,
+			serverBody:      legacyResultBody,
+			wantRequests:    1,
+			wantErr:         true,
+			wantErrContains: "pkg/auth/login.go#Login",
+		},
+		{
+			name:            "accepted response without a job id is rejected",
+			record:          upsertRecord,
+			serverStatus:    http.StatusAccepted,
+			serverBody:      handleWithoutIDBody,
 			wantRequests:    1,
 			wantErr:         true,
 			wantErrContains: "pkg/auth/login.go#Login",
 		},
 	}
 
-	for _, tt := range tests {
+	for i := range tests {
+		tt := &tests[i]
 		t.Run(tt.name, func(t *testing.T) {
-			fake := newFakeDocumentsServer(t, tt.serverStatus)
+			fake := newFakeDocumentsServer(t, tt.serverStatus, tt.serverBody)
 			sink, err := NewSmriteaSink()
 			if err != nil {
 				t.Fatalf("NewSmriteaSink() unexpected error: %v", err)
